@@ -174,22 +174,37 @@ static string WriteComparison(const FilterPushdown::Config &config, const string
 	return StringUtil::Format("%s %s %s", column_name, operator_string, constant_string);
 }
 
-static string WriteConjunction(const FilterPushdown::Config &config, const string &column_name,
-                               const vector<unique_ptr<Expression>> &filters, const string &op) {
-	vector<string> filter_entries;
-	for (auto &filter : filters) {
+static bool WriteConjunctionChildren(const FilterPushdown::Config &config, const string &column_name,
+                                     const BoundConjunctionExpression &conjunction, vector<string> &filter_entries) {
+	auto conjunction_type = conjunction.GetExpressionType();
+	for (auto &filter : conjunction.GetChildren()) {
+		if (filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+		    filter->GetExpressionType() == conjunction_type) {
+			// children of the same operator join the list, so the text does not nest with their number
+			if (!WriteConjunctionChildren(config, column_name, filter->Cast<BoundConjunctionExpression>(),
+			                              filter_entries)) {
+				return false;
+			}
+			continue;
+		}
 		auto new_filter = FilterPushdown::TransformFilterExpression(config, column_name, *filter);
 		if (new_filter.empty()) {
-			if (op == "AND" && FilterUtil::IsInternalExpression(*filter)) {
+			if (conjunction_type == ExpressionType::CONJUNCTION_AND && FilterUtil::IsInternalExpression(*filter)) {
 				// internal filters only prune rows, so an AND can go without them
 				continue;
 			}
 			// without one of its children the conjunction would select other rows
-			return string();
+			return false;
 		}
 		filter_entries.push_back(std::move(new_filter));
 	}
-	if (filter_entries.empty()) {
+	return true;
+}
+
+static string WriteConjunction(const FilterPushdown::Config &config, const string &column_name,
+                               const BoundConjunctionExpression &conjunction, const string &op) {
+	vector<string> filter_entries;
+	if (!WriteConjunctionChildren(config, column_name, conjunction, filter_entries) || filter_entries.empty()) {
 		return string();
 	}
 	return "(" + StringUtil::Join(filter_entries, " " + op + " ") + ")";
@@ -324,9 +339,9 @@ string FilterPushdown::TransformFilterExpression(const FilterPushdown::Config &c
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		switch (conjunction.GetExpressionType()) {
 		case ExpressionType::CONJUNCTION_AND:
-			return WriteConjunction(config, column_name, conjunction.GetChildren(), "AND");
+			return WriteConjunction(config, column_name, conjunction, "AND");
 		case ExpressionType::CONJUNCTION_OR:
-			return WriteConjunction(config, column_name, conjunction.GetChildren(), "OR");
+			return WriteConjunction(config, column_name, conjunction, "OR");
 		default:
 			return string();
 		}
