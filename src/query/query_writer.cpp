@@ -61,6 +61,10 @@ std::string QueryWriter::EncodeBlob(const QueryWriter::Config &config, const std
 std::string QueryWriter::WriteConstant(const QueryWriter::Config &config, const duckdb::Value &val) {
 	using namespace duckdb;
 
+	if (val.IsNull()) {
+		// a cast would name a type of DuckDB
+		return "NULL";
+	}
 	if (val.type().id() == LogicalTypeId::DOUBLE) {
 		// ERROR:  type "double" does not exist - 'nan'::DOUBLE
 		auto dval = DoubleValue::Get(val);
