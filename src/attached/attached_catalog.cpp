@@ -20,15 +20,16 @@ bool AttachedCatalog::operator!() const noexcept {
 }
 
 AttachedCatalog AttachedCatalog::Lookup(ClientContext &ctx, const std::string &catalog_type, const Identifier &name) {
-	vector<shared_ptr<AttachedDatabase>> databases = DatabaseManager::Get(ctx).GetDatabases(ctx);
-	for (shared_ptr<AttachedDatabase> &db_ptr : databases) {
-		AttachedDatabase &db = *db_ptr;
-		Catalog &catalog = db.GetCatalog();
-		if (catalog.GetCatalogType() == catalog_type && catalog.GetName() == name) {
-			return AttachedCatalog(db_ptr, catalog);
-		}
+	// the database that the transaction uses under the name, which it keeps after a detach
+	optional_ptr<AttachedDatabase> db = DatabaseManager::Get(ctx).GetDatabase(ctx, name);
+	if (!db) {
+		return AttachedCatalog();
 	}
-	return AttachedCatalog();
+	Catalog &catalog = db->GetCatalog();
+	if (catalog.GetCatalogType() != catalog_type) {
+		return AttachedCatalog();
+	}
+	return AttachedCatalog(db->shared_from_this(), catalog);
 }
 
 } // namespace attached
