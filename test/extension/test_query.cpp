@@ -45,6 +45,28 @@ static std::string TransformInFilter(const duckdb::LogicalType &type, duckdb::ve
 	return TransformExpression(duckdb::ExpressionFilter::CreateInExpression(std::move(column), std::move(values)));
 }
 
+TEST_CASE("Test query writer NULL constants", group_name) {
+	auto config = QueryWriter::CreateConfig('\'', QuoteEscapeStyle::DOUBLE_QUOTE);
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::DATE)) == "NULL");
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::DOUBLE)) == "NULL");
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::INTEGER)) == "NULL");
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::VARCHAR)) == "NULL");
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::BLOB)) == "NULL");
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::SQLNULL)) == "NULL");
+	{
+		duckdb::vector<duckdb::Value> values;
+		values.push_back(duckdb::Value::DATE(duckdb::Date::FromDate(2000, 1, 1)));
+		values.push_back(duckdb::Value(duckdb::LogicalType::DATE));
+		REQUIRE(TransformInFilter(duckdb::LogicalType::DATE, std::move(values)) == "\"col\" IN ('2000-01-01', NULL)");
+	}
+	{
+		duckdb::vector<duckdb::Value> values;
+		values.push_back(duckdb::Value(duckdb::LogicalType::BLOB));
+		values.push_back(duckdb::Value::BLOB_RAW(std::string("a")));
+		REQUIRE(TransformInFilter(duckdb::LogicalType::BLOB, std::move(values)) == "\"col\" IN (NULL, '\\x61'::BYTEA)");
+	}
+}
+
 TEST_CASE("Test filter pushdown IN list constants", group_name) {
 	{
 		//! blob constants have to be written with the constant configuration - with the identifier
@@ -127,7 +149,7 @@ TEST_CASE("Test query writer TIMESTAMPTZ constants", group_name) {
 	REQUIRE(WriteTimestampTZ(duckdb::timestamp_t::infinity()) == "'infinity'");
 	REQUIRE(WriteTimestampTZ(duckdb::timestamp_t::ninfinity()) == "'-infinity'");
 	auto config = QueryWriter::CreateConfig('\'', QuoteEscapeStyle::DOUBLE_QUOTE);
-	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::TIMESTAMP_TZ)) == "NULL::VARCHAR");
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::TIMESTAMP_TZ)) == "NULL");
 }
 
 static std::string WriteDouble(double value) {
