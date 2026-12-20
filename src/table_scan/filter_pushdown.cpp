@@ -104,6 +104,7 @@ static bool IsTypeSupported(const Value &value) {
 	case LogicalTypeId::POINTER:
 	case LogicalTypeId::VALIDITY:
 	case LogicalTypeId::UUID:
+	case LogicalTypeId::ENUM:
 		return true;
 	default:
 		return false;
