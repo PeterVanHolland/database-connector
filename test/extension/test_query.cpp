@@ -32,10 +32,11 @@ TEST_CASE("Test query writer identifier", group_name) {
 	}
 }
 
-static std::string TransformExpression(duckdb::unique_ptr<duckdb::Expression> expr) {
+static std::string TransformExpression(duckdb::unique_ptr<duckdb::Expression> expr,
+                                       const std::string &varchar_comparison_collation = std::string()) {
 	//! the Postgres blob literal configuration: '\x<hex>'::BYTEA
-	auto config = dbconnector::table_scan::FilterPushdown::CreateConfig('"', '\'', QuoteEscapeStyle::DOUBLE_QUOTE,
-	                                                                    "'\\x", "'::BYTEA");
+	auto config = dbconnector::table_scan::FilterPushdown::CreateConfig(
+	    '"', '\'', QuoteEscapeStyle::DOUBLE_QUOTE, "'\\x", "'::BYTEA", varchar_comparison_collation);
 	duckdb::ExpressionFilter filter(std::move(expr));
 	return dbconnector::table_scan::FilterPushdown::TransformFilter(config, "col", filter, 0);
 }
@@ -94,6 +95,31 @@ TEST_CASE("Test filter pushdown IN list constants", group_name) {
 		values.push_back(duckdb::Value("foo"));
 		REQUIRE(TransformInFilter(duckdb::LogicalType::VARCHAR, std::move(values)) == "\"col\" IN ('foo')");
 	}
+}
+
+TEST_CASE("Test filter pushdown ENUM constants", group_name) {
+	duckdb::Vector labels(duckdb::LogicalType::VARCHAR, 2);
+	labels.SetValue(0, duckdb::Value("happy"));
+	labels.SetValue(1, duckdb::Value("it's ok"));
+	auto type = duckdb::LogicalType::ENUM(labels, 2);
+	auto compare = [&](duckdb::ExpressionType comparison_type, duckdb::idx_t label) {
+		return duckdb::BoundComparisonExpression::Create(
+		    comparison_type, duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0),
+		    duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value::ENUM(label, type)));
+	};
+	//! the database takes the type of the label from the column
+	REQUIRE(TransformExpression(compare(duckdb::ExpressionType::COMPARE_EQUAL, 0)) == "\"col\" = 'happy'");
+	REQUIRE(TransformExpression(compare(duckdb::ExpressionType::COMPARE_NOTEQUAL, 1)) == "\"col\" != 'it''s ok'");
+	REQUIRE(TransformExpression(compare(duckdb::ExpressionType::COMPARE_LESSTHAN, 1)) == "\"col\" < 'it''s ok'");
+	{
+		duckdb::vector<duckdb::Value> values;
+		values.push_back(duckdb::Value::ENUM(1, type));
+		values.push_back(duckdb::Value::ENUM(0, type));
+		values.push_back(duckdb::Value(type));
+		REQUIRE(TransformInFilter(type, std::move(values)) == "\"col\" IN ('it''s ok', 'happy', NULL)");
+	}
+	//! the collation of texts is not written behind an enum constant
+	REQUIRE(TransformExpression(compare(duckdb::ExpressionType::COMPARE_EQUAL, 0), "C") == "\"col\" = 'happy'");
 }
 
 enum class ConjunctionChild { PUSHABLE, UNPUSHABLE, INTERNAL };
