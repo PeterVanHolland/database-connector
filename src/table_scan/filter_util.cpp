@@ -1,5 +1,6 @@
 #include "dbconnector/table_scan/filter_util.hpp"
 
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -18,6 +19,16 @@ bool FilterUtil::IsInternalFilter(const duckdb::TableFilter &filter) {
 }
 
 bool FilterUtil::IsInternalExpression(const duckdb::Expression &expr) {
+	if (expr.GetExpressionClass() == duckdb::ExpressionClass::BOUND_CONJUNCTION &&
+	    expr.GetExpressionType() == duckdb::ExpressionType::CONJUNCTION_AND) {
+		// an AND of internal filters only prunes rows as well
+		for (auto &child : expr.Cast<duckdb::BoundConjunctionExpression>().GetChildren()) {
+			if (!IsInternalExpression(*child)) {
+				return false;
+			}
+		}
+		return true;
+	}
 	return expr.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION &&
 	       duckdb::TableFilterFunctions::IsTableFilterFunction(expr.Cast<duckdb::BoundFunctionExpression>().Function());
 }
