@@ -10,6 +10,7 @@
 
 #include "dbconnector/query/query_writer.hpp"
 #include "dbconnector/table_scan/filter_pushdown.hpp"
+#include "dbconnector/table_scan/filter_util.hpp"
 
 #include <limits>
 
@@ -142,4 +143,50 @@ TEST_CASE("Test query writer DOUBLE constants", group_name) {
 	REQUIRE(WriteDouble(-0.0) == "'-0'::DOUBLE PRECISION");
 	REQUIRE(WriteDouble(0.0) == "0.0");
 	REQUIRE(WriteDouble(1.5) == "1.5");
+}
+
+static duckdb::unique_ptr<duckdb::Expression> OptionalListFilter() {
+	//! list constants are not pushed down, the IN list writes nothing
+	auto type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+	duckdb::vector<duckdb::Value> values;
+	values.push_back(duckdb::Value::LIST(duckdb::LogicalType::INTEGER, {duckdb::Value::INTEGER(1)}));
+	values.push_back(duckdb::Value::LIST(duckdb::LogicalType::INTEGER, {duckdb::Value::INTEGER(2)}));
+	auto in_list = duckdb::ExpressionFilter::CreateInExpression(
+	    duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0), std::move(values));
+	return duckdb::CreateOptionalFilterExpression(std::move(in_list), type);
+}
+
+static duckdb::unique_ptr<duckdb::Expression> IsNullCheck() {
+	auto type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+	return duckdb::ExpressionFilter::CreateNullCheckExpression(
+	    duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0), duckdb::ExpressionType::OPERATOR_IS_NULL);
+}
+
+static duckdb::unique_ptr<duckdb::Expression> Conjunction(duckdb::ExpressionType conjunction_type,
+                                                          duckdb::unique_ptr<duckdb::Expression> left,
+                                                          duckdb::unique_ptr<duckdb::Expression> right) {
+	return duckdb::make_uniq<duckdb::BoundConjunctionExpression>(conjunction_type, std::move(left), std::move(right));
+}
+
+static bool IsInternal(duckdb::unique_ptr<duckdb::Expression> expr) {
+	duckdb::ExpressionFilter filter(std::move(expr));
+	return dbconnector::table_scan::FilterUtil::IsInternalFilter(filter);
+}
+
+TEST_CASE("Test filter pushdown conjunctions of internal filters", group_name) {
+	auto conjunction_and = duckdb::ExpressionType::CONJUNCTION_AND;
+	auto conjunction_or = duckdb::ExpressionType::CONJUNCTION_OR;
+	auto two_lists = [&]() {
+		return Conjunction(conjunction_and, OptionalListFilter(), OptionalListFilter());
+	};
+	REQUIRE(IsInternal(OptionalListFilter()));
+	REQUIRE(TransformExpression(OptionalListFilter()).empty());
+	REQUIRE(IsInternal(two_lists()));
+	REQUIRE(TransformExpression(two_lists()).empty());
+	REQUIRE(IsInternal(Conjunction(conjunction_and, two_lists(), OptionalListFilter())));
+	REQUIRE_FALSE(IsInternal(Conjunction(conjunction_or, OptionalListFilter(), OptionalListFilter())));
+	REQUIRE_FALSE(IsInternal(Conjunction(conjunction_and, OptionalListFilter(), IsNullCheck())));
+	REQUIRE_FALSE(IsInternal(Conjunction(conjunction_and, two_lists(), IsNullCheck())));
+	REQUIRE(TransformExpression(Conjunction(conjunction_and, two_lists(), IsNullCheck())) == "(\"col\" IS NULL)");
+	REQUIRE(TransformExpression(Conjunction(conjunction_or, two_lists(), IsNullCheck())).empty());
 }
